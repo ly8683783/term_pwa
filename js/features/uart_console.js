@@ -2,6 +2,9 @@
 const appModules = window.TermPWA || {};
 
 const COPY_WARN_LENGTH = 2000000;
+const DEFAULT_FLUSH_INTERVAL_MS = 10;
+const DEFAULT_TRIM_TARGET_RATIO = 0.8;
+const TEXT_NODE_CHUNK_SIZE = 16384;
 const BUTTON_ICONS = {
     copy: {
         idle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7A2 2 0 0 1 10 5H19A2 2 0 0 1 21 7V16A2 2 0 0 1 19 18H17V20A2 2 0 0 1 15 22H6A2 2 0 0 1 4 20V11A2 2 0 0 1 6 9H8V7ZM10 7V16H19V7H10ZM6 11V20H15V18H10A2 2 0 0 1 8 16V11H6Z"></path></svg>',
@@ -24,8 +27,13 @@ function createUartConsole({
     clearButton,
     noticeElement,
     themeApi,
+    themeSelect = null,
+    followThemeChanges = true,
     autoScrollToggle,
     maxNodes = Infinity,
+    maxChars = Infinity,
+    flushIntervalMs = DEFAULT_FLUSH_INTERVAL_MS,
+    trimTargetRatio = DEFAULT_TRIM_TARGET_RATIO,
     getExportFileName = () => "uart-log.txt",
     getExportText = () => outputElement ? outputElement.textContent : "",
     onClear = () => {},
@@ -34,36 +42,100 @@ function createUartConsole({
 } = {}) {
     let disposed = false;
     let noticeTimer = null;
+    let flushTimer = null;
+    let renderedChars = outputElement ? outputElement.textContent.length : 0;
+    let pendingEntries = [];
     const buttonTimers = new Map();
 
     const handleCopyClick = () => copyText().catch(error => debugLog("UART output copy failed", error));
     const handleExportClick = () => exportText().catch(error => debugLog("UART output export failed", error));
     const handleClearClick = () => clear().catch(error => debugLog("UART output clear failed", error));
+    const handleThemeSelectChange = () => {
+        if (!themeSelect) return;
+        const nextTheme = themeApi && typeof themeApi.save === "function"
+            ? themeApi.save(themeSelect.value)
+            : themeSelect.value;
+        setTheme(nextTheme);
+    };
+    const handleThemeStorageChange = event => {
+        if (themeApi && event.key === themeApi.key) setTheme();
+    };
+    const handleThemeChange = event => setTheme(event.detail && event.detail.theme);
 
     if (copyButton) copyButton.addEventListener("click", handleCopyClick);
     if (exportButton) exportButton.addEventListener("click", handleExportClick);
     if (clearButton) clearButton.addEventListener("click", handleClearClick);
+    if (themeSelect) themeSelect.addEventListener("change", handleThemeSelectChange);
+    if (followThemeChanges && themeApi) {
+        window.addEventListener("storage", handleThemeStorageChange);
+        if (themeApi.changeEvent) window.addEventListener(themeApi.changeEvent, handleThemeChange);
+    }
+    setTheme();
 
     function appendText(text, className = "") {
         if (disposed || !outputElement || !text) return;
-        const span = document.createElement("span");
-        span.className = className;
-        span.appendChild(document.createTextNode(text));
-        outputElement.appendChild(span);
-        trimNodes();
-        scrollToBottom();
+        enqueueText("text", String(text), className);
     }
 
     function appendFragment(fragment) {
         if (disposed || !outputElement || !fragment) return;
-        outputElement.appendChild(fragment);
-        trimNodes();
-        scrollToBottom();
+        pendingEntries.push({ type: "fragment", fragment });
+        scheduleFlush();
     }
 
     function appendRawText(text) {
         if (disposed || !outputElement || !text) return;
-        outputElement.appendChild(document.createTextNode(text));
+        enqueueText("raw", String(text));
+    }
+
+    function enqueueText(type, text, className = "") {
+        const previous = pendingEntries[pendingEntries.length - 1];
+        if (previous && previous.type === type && previous.className === className) {
+            previous.text += text;
+        } else {
+            pendingEntries.push({ type, text, className });
+        }
+        scheduleFlush();
+    }
+
+    function scheduleFlush() {
+        if (flushTimer || disposed) return;
+        const delay = Number.isFinite(flushIntervalMs) ? Math.max(0, flushIntervalMs) : DEFAULT_FLUSH_INTERVAL_MS;
+        flushTimer = setTimeout(flush, delay);
+    }
+
+    function flush() {
+        if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+        }
+        if (!outputElement || pendingEntries.length === 0) return;
+
+        const entries = pendingEntries;
+        pendingEntries = [];
+        const batch = document.createDocumentFragment();
+
+        entries.forEach(entry => {
+            if (entry.type === "fragment") {
+                renderedChars += entry.fragment.textContent.length;
+                batch.appendChild(entry.fragment);
+                return;
+            }
+            for (let offset = 0; offset < entry.text.length; offset += TEXT_NODE_CHUNK_SIZE) {
+                const chunk = entry.text.slice(offset, offset + TEXT_NODE_CHUNK_SIZE);
+                renderedChars += chunk.length;
+                if (entry.type === "raw") {
+                    batch.appendChild(document.createTextNode(chunk));
+                } else {
+                    const span = document.createElement("span");
+                    span.className = entry.className;
+                    span.appendChild(document.createTextNode(chunk));
+                    batch.appendChild(span);
+                }
+            }
+        });
+
+        outputElement.appendChild(batch);
         trimNodes();
         scrollToBottom();
     }
@@ -75,15 +147,24 @@ function createUartConsole({
 
     function setTheme(theme) {
         if (!outputElement) return theme || "bright-dark";
+        const requestedTheme = theme || (themeApi && typeof themeApi.load === "function" ? themeApi.load() : null);
+        let nextTheme;
         if (themeApi && typeof themeApi.apply === "function") {
-            return themeApi.apply(outputElement, theme);
+            nextTheme = themeApi.apply(outputElement, requestedTheme);
+        } else {
+            nextTheme = requestedTheme || "bright-dark";
+            outputElement.dataset.theme = nextTheme;
         }
-        const nextTheme = theme || "bright-dark";
-        outputElement.dataset.theme = nextTheme;
+        if (themeApi && typeof themeApi.syncSelect === "function") {
+            themeApi.syncSelect(themeSelect, nextTheme);
+        } else if (themeSelect) {
+            themeSelect.value = nextTheme;
+        }
         return nextTheme;
     }
 
     async function copyText() {
+        flush();
         const text = outputElement ? outputElement.textContent : "";
         if (!text) {
             setButtonState(copyButton, "copy", "empty");
@@ -101,6 +182,7 @@ function createUartConsole({
 
     async function exportText() {
         try {
+            flush();
             const text = await getExportText();
             if (!text) {
                 setButtonState(exportButton, "export", "empty");
@@ -126,17 +208,42 @@ function createUartConsole({
 
     async function clear() {
         if (disposed) return;
+        cancelPendingFlush();
         if (outputElement) {
             outputElement.replaceChildren();
             outputElement.scrollTop = 0;
         }
+        renderedChars = 0;
         await onClear();
         if (clearNotice) showNotice(clearNotice);
     }
 
+    function cancelPendingFlush() {
+        if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+        }
+        pendingEntries = [];
+    }
+
     function trimNodes() {
-        if (!outputElement || !Number.isFinite(maxNodes)) return;
-        while (outputElement.childNodes.length > maxNodes) outputElement.removeChild(outputElement.firstChild);
+        if (!outputElement) return;
+        const exceedsNodeLimit = Number.isFinite(maxNodes) && outputElement.childNodes.length > maxNodes;
+        const exceedsCharLimit = Number.isFinite(maxChars) && renderedChars > maxChars;
+        if (!exceedsNodeLimit && !exceedsCharLimit) return;
+
+        const ratio = Number.isFinite(trimTargetRatio)
+            ? Math.min(0.95, Math.max(0.1, trimTargetRatio))
+            : DEFAULT_TRIM_TARGET_RATIO;
+        const targetNodes = Number.isFinite(maxNodes) ? Math.floor(maxNodes * ratio) : Infinity;
+        const targetChars = Number.isFinite(maxChars) ? Math.floor(maxChars * ratio) : Infinity;
+
+        while (outputElement.firstChild &&
+               (outputElement.childNodes.length > targetNodes || renderedChars > targetChars)) {
+            const first = outputElement.firstChild;
+            renderedChars = Math.max(0, renderedChars - (first.textContent || "").length);
+            outputElement.removeChild(first);
+        }
     }
 
     function showNotice(message) {
@@ -166,16 +273,23 @@ function createUartConsole({
 
     function dispose() {
         if (disposed) return;
+        flush();
         disposed = true;
         if (copyButton) copyButton.removeEventListener("click", handleCopyClick);
         if (exportButton) exportButton.removeEventListener("click", handleExportClick);
         if (clearButton) clearButton.removeEventListener("click", handleClearClick);
+        if (themeSelect) themeSelect.removeEventListener("change", handleThemeSelectChange);
+        if (followThemeChanges && themeApi) {
+            window.removeEventListener("storage", handleThemeStorageChange);
+            if (themeApi.changeEvent) window.removeEventListener(themeApi.changeEvent, handleThemeChange);
+        }
+        if (flushTimer) clearTimeout(flushTimer);
         if (noticeTimer) clearTimeout(noticeTimer);
         buttonTimers.forEach(timer => clearTimeout(timer));
         buttonTimers.clear();
     }
 
-    return { appendText, appendFragment, appendRawText, scrollToBottom, clear, setTheme, exportText, showNotice, dispose };
+    return { appendText, appendFragment, appendRawText, flush, scrollToBottom, clear, setTheme, exportText, showNotice, dispose };
 }
 
 window.TermPWA = { ...appModules, createUartConsole };

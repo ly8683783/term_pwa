@@ -9,7 +9,7 @@ function createConfigPage({
         name: "Unknown",
         configProfile: null,
     }),
-    writeTerminal = () => {},
+    terminalLog = null,
     debugLog = () => {},
     rootSelector = "#configPage",
 } = {}) {
@@ -41,6 +41,17 @@ function createConfigPage({
     const floatingTooltip = createFloatingTooltip();
 
     render();
+
+    function publishTerminalLog(text) {
+        if (!terminalLog || typeof terminalLog.publish !== "function") return;
+        terminalLog.publish({
+            source: "configuration",
+            kind: "system",
+            mode: "text",
+            text,
+            timestamp: false,
+        });
+    }
 
     function render() {
         root.innerHTML = `
@@ -262,7 +273,7 @@ function createConfigPage({
         setStatus("Reading configuration...");
         updateButtons();
         await serialSession.writeATCommand("config", "at+ab config");
-        writeTerminal("> [Configuration] at+ab config\n");
+        publishTerminalLog("> [Configuration] at+ab config\n");
         armConfigReadTimer();
     }
 
@@ -282,7 +293,7 @@ function createConfigPage({
             const value = window.TermPWA.normalizeForCommand(item, values.get(varNo) ?? "");
             const cmd = `at+ab config var${varNo}=${value}`;
             await serialSession.writeATCommand("config", cmd);
-            writeTerminal(`> [Configuration] ${cmd}\n`);
+            publishTerminalLog(`> [Configuration] ${cmd}\n`);
             await sleep(120);
         }
         dirty.clear();

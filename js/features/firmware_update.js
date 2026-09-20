@@ -1,10 +1,12 @@
 (function () {
 const appModules = window.TermPWA || {};
+const FIRMWARE_MAX_NODES = 800;
+const FIRMWARE_MAX_CHARS = 250000;
 
 function createFirmwareUpdateDialog({
     serialManager,
     serialSession,
-    writeTerminal = () => {},
+    terminalLog = null,
     debugLog = () => {},
     showPage = () => {},
     isPageActive = () => false,
@@ -37,9 +39,12 @@ function createFirmwareUpdateDialog({
         copyButton: copyOutputButton,
         exportButton: exportOutputButton,
         clearButton: clearOutputButton,
-        themeApi: getTerminalThemeApi(),
-        maxNodes: 4000,
-        getExportFileName: () => `firmware-uart-log-${formatLogFilenameDate(new Date())}.txt`,
+        themeApi: appModules.terminalTheme || null,
+        maxNodes: FIRMWARE_MAX_NODES,
+        maxChars: FIRMWARE_MAX_CHARS,
+        flushIntervalMs: 10,
+        trimTargetRatio: 0.8,
+        getExportFileName: () => `firmware-uart-log-${appModules.formatFilenameTimestamp(new Date())}.txt`,
         onClear: () => { isWelcomeShown = false; },
         debugLog,
     });
@@ -55,6 +60,17 @@ function createFirmwareUpdateDialog({
         "Tips: You can also click in this console and type directly\n" +
         "      to interact with the device's bootloader menu.\n" +
         "----------------------------------------------------------\n\n";
+
+    function publishTerminalLog(text) {
+        if (!terminalLog || typeof terminalLog.publish !== "function") return;
+        terminalLog.publish({
+            source: "firmware",
+            kind: "system",
+            mode: "text",
+            text,
+            timestamp: false,
+        });
+    }
 
     function showWelcomeIfEmpty() {
         if (!terminalOutput) {
@@ -115,11 +131,11 @@ function createFirmwareUpdateDialog({
         if (event.ctrlKey || event.altKey || event.metaKey) {
             return;
         }
-        if (isEditableTarget(event.target)) {
+        if (appModules.isEditableTarget(event.target)) {
             return;
         }
 
-        const text = keyToSerialText(event);
+        const text = appModules.encodeUartKey(event, { enterSequence: "\r" });
         if (text === null) {
             return;
         }
@@ -129,15 +145,6 @@ function createFirmwareUpdateDialog({
             setStatus(`UART send failed: ${error.message}`);
             debugLog("firmware uart send failed", error);
         });
-    };
-    const handleThemeStorageChange = event => {
-        const themeApi = getTerminalThemeApi();
-        if (themeApi && event.key === themeApi.key) {
-            applyFirmwareTerminalTheme();
-        }
-    };
-    const handleTerminalThemeChange = () => {
-        applyFirmwareTerminalTheme();
     };
 
     updateButton.addEventListener("click", handleOpenClick);
@@ -211,13 +218,6 @@ function createFirmwareUpdateDialog({
     loadButton.addEventListener("click", handleLoadClick);
     cancelButton.addEventListener("click", handleCancelClick);
     document.addEventListener("keydown", handleDocumentKeydown);
-    // storage only fires for other tabs/windows; same-window changes use terminal-theme-change.
-    window.addEventListener("storage", handleThemeStorageChange);
-    const themeChangeEvent = getTerminalThemeChangeEvent();
-    if (themeChangeEvent) {
-        window.addEventListener(themeChangeEvent, handleTerminalThemeChange);
-    }
-    applyFirmwareTerminalTheme();
     showWelcomeIfEmpty();
 
     function open() {
@@ -231,7 +231,6 @@ function createFirmwareUpdateDialog({
         if (disposed) {
             return;
         }
-        applyFirmwareTerminalTheme();
         debugLog("firmware page shown");
         showWelcomeIfEmpty();
         if (isLoading) {
@@ -249,11 +248,11 @@ function createFirmwareUpdateDialog({
         ensureConnected();
         await serialSession.writeText("firmware", "^#^$^%");
         appendOutput("> ^#^$^%\r\n");
-        writeTerminal("> [Firmware] ^#^$^%\n");
+        publishTerminalLog("> [Firmware] ^#^$^%\n");
         await new Promise(resolve => setTimeout(resolve, 50));
         await serialSession.writeATCommand("firmware", "at+ab flashloaderstart");
         appendOutput("> at+ab flashloaderstart\r\n");
-        writeTerminal("> [Firmware] at+ab flashloaderstart\n");
+        publishTerminalLog("> [Firmware] at+ab flashloaderstart\n");
         setStatus("Flashloader start command sent.");
     }
 
@@ -359,39 +358,6 @@ function createFirmwareUpdateDialog({
             isWelcomeShown = false;
         }
         consoleView.appendRawText(text);
-    }
-
-    function keyToSerialText(event) {
-        const arrowKeySequences = {
-            ArrowUp: "\u001b[A",
-            ArrowDown: "\u001b[B",
-            ArrowRight: "\u001b[C",
-            ArrowLeft: "\u001b[D",
-        };
-        if (arrowKeySequences[event.key]) {
-            return arrowKeySequences[event.key];
-        }
-        if (event.key === "Enter") {
-            return "\r";
-        }
-        if (event.key === " ") {
-            return " ";
-        }
-        if (event.key.length === 1) {
-            return event.key;
-        }
-        return null;
-    }
-
-    function isEditableTarget(target) {
-        if (!target) {
-            return false;
-        }
-        const tagName = target.tagName;
-        return tagName === "INPUT" ||
-            tagName === "TEXTAREA" ||
-            tagName === "SELECT" ||
-            target.isContentEditable;
     }
 
     function getFirmwarePickerContext() {
@@ -536,24 +502,6 @@ function createFirmwareUpdateDialog({
         }
     }
 
-    function applyFirmwareTerminalTheme() {
-        consoleView.setTheme();
-    }
-
-    function getTerminalThemeApi() {
-        return appModules.terminalTheme || null;
-    }
-
-    function getTerminalThemeChangeEvent() {
-        const themeApi = getTerminalThemeApi();
-        return themeApi ? themeApi.changeEvent : null;
-    }
-
-    function formatLogFilenameDate(date) {
-        const pad2 = value => String(value).padStart(2, "0");
-        return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`;
-    }
-
     function dispose() {
         if (disposed) {
             return;
@@ -565,11 +513,6 @@ function createFirmwareUpdateDialog({
         loadButton.removeEventListener("click", handleLoadClick);
         cancelButton.removeEventListener("click", handleCancelClick);
         document.removeEventListener("keydown", handleDocumentKeydown);
-        window.removeEventListener("storage", handleThemeStorageChange);
-        const themeChangeEvent = getTerminalThemeChangeEvent();
-        if (themeChangeEvent) {
-            window.removeEventListener(themeChangeEvent, handleTerminalThemeChange);
-        }
         consoleView.dispose();
         cancelRequested = true;
         if (currentSender) {

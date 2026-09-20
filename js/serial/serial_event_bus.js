@@ -1,8 +1,8 @@
 (function () {
 function createSerialEventBus() {
-    const dataSubscribers = new Map();
-    const textSubscribers = new Map();
-    const byteSubscribers = new Map();
+    const dataSubscribers = new Set();
+    const textSubscribers = new Set();
+    const byteSubscribers = new Set();
     let exclusiveOwner = null;
 
     function subscribeData(owner, handler, options = {}) {
@@ -17,7 +17,7 @@ function createSerialEventBus() {
         return subscribe(byteSubscribers, owner, handler, options);
     }
 
-    function subscribe(map, owner, handler, options) {
+    function subscribe(subscribers, owner, handler, options) {
         if (!owner) {
             throw new Error("serial bus subscriber owner is required");
         }
@@ -30,13 +30,9 @@ function createSerialEventBus() {
             handler,
             always: Boolean(options.always),
         };
-        map.set(owner, item);
+        subscribers.add(item);
 
-        return () => {
-            if (map.get(owner) === item) {
-                map.delete(owner);
-            }
-        };
+        return () => subscribers.delete(item);
     }
 
     function emitData({ text = "", bytes = null } = {}) {
@@ -49,8 +45,9 @@ function createSerialEventBus() {
         }
     }
 
-    function emit(map, payload) {
-        for (const item of map.values()) {
+    function emit(subscribers, payload) {
+        if (subscribers.size === 0) return;
+        for (const item of Array.from(subscribers)) {
             if (!shouldDeliver(item)) {
                 continue;
             }

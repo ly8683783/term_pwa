@@ -3,9 +3,8 @@
         appModules = window.TermPWA || {},
         serialManager,
         serialSession,
-        serialBus,
+        terminalLog,
         debugLog = () => {},
-        getPage = () => null,
         getService = () => null,
         switchView = () => {},
         isPageActive = () => false,
@@ -55,7 +54,7 @@
                 create: () => appModules.createTerminalPage({
                     rootSelector: "#view-terminal",
                     serialSession,
-                    serialBus,
+                    terminalLog,
                     debugLog,
                     createResizeController: appModules.createHorizontalResizeController,
                 }),
@@ -64,9 +63,7 @@
                     "handleDisconnected",
                     "handleSessionChanged",
                     "handleShown",
-                    "writeSystem",
-                    "writeError",
-                    "writeTxEcho",
+                    "handleSerialData",
                     "clear",
                     "stopIntervalSend",
                 ]),
@@ -74,12 +71,10 @@
                 onConnected: page => page.handleConnected(),
                 onDisconnected: page => page.handleDisconnected(),
                 onSessionChanged: page => page.handleSessionChanged(),
-                onSerialDisconnect: page => page.handleDisconnected(),
-                beforePortSwitch: page => {
-                    page.stopIntervalSend();
-                    page.handleDisconnected();
-                },
                 beforeDisconnect: page => page.stopIntervalSend(),
+                subscriptions: [
+                    { type: "data", owner: "terminal", handler: page => data => page.handleSerialData(data) },
+                ],
             },
             {
                 key: "netview",
@@ -87,12 +82,7 @@
                 create: () => appModules.createNetViewPage({
                     serialManager,
                     serialSession,
-                    writeTerminal: text => {
-                        const page = getPage("view-terminal");
-                        if (page && typeof page.writeTxEcho === "function") {
-                            page.writeTxEcho(text, { hex: false });
-                        }
-                    },
+                    terminalLog,
                 }),
                 fallback: () => createNoopPage([
                     "handleSerialData",
@@ -115,11 +105,11 @@
                     page.stop(message);
                 },
                 onConnected: page => page.handleConnected(),
-                onDisconnected: (page, message) => page.handleDisconnected(message),
+                onDisconnected: page => page.handleDisconnected(),
                 onUnavailable: (page, message) => page.handleUnavailable(message),
                 onSessionChanged: page => page.handleSessionChanged(),
                 subscriptions: [
-                    { channel: "netview", handler: page => text => page.handleSerialData(text) },
+                    { type: "text", owner: "netview", handler: page => text => page.handleSerialData(text) },
                 ],
             },
             {
@@ -144,12 +134,7 @@
                 create: () => appModules.createFirmwareUpdateDialog({
                     serialManager,
                     serialSession,
-                    writeTerminal: (...args) => {
-                        const page = getPage("view-terminal");
-                        if (page && typeof page.writeSystem === "function") {
-                            page.writeSystem(...args);
-                        }
-                    },
+                    terminalLog,
                     debugLog,
                     showPage: () => switchView("view-firmware"),
                     isPageActive: () => isPageActive("view-firmware"),
@@ -157,7 +142,7 @@
                 fallback: () => createNoopPage(["open", "handleShown", "handleSerialText"]),
                 onShow: page => page.handleShown(),
                 subscriptions: [
-                    { channel: "firmware", handler: page => text => page.handleSerialText(text) },
+                    { type: "text", owner: "firmware", handler: page => text => page.handleSerialText(text) },
                 ],
             },
             {
@@ -167,12 +152,7 @@
                     serialManager,
                     serialSession,
                     ensureDeviceConfigProfile,
-                    writeTerminal: (...args) => {
-                        const page = getPage("view-terminal");
-                        if (page && typeof page.writeSystem === "function") {
-                            page.writeSystem(...args);
-                        }
-                    },
+                    terminalLog,
                     debugLog,
                 }),
                 fallback: () => createNoopPage([
@@ -195,7 +175,7 @@
                     page.handleDeviceChanged(shouldReadImmediately);
                 },
                 subscriptions: [
-                    { channel: "config", handler: page => text => page.handleSerialData(text) },
+                    { type: "text", owner: "config", handler: page => text => page.handleSerialData(text) },
                 ],
             },
             {

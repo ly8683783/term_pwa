@@ -3,7 +3,8 @@ const appModules = window.TermPWA || {};
 
 const COMMAND_HISTORY_KEY = "lr71TerminalCommandHistory";
 const COMMAND_HISTORY_MAX = 50;
-const TERMINAL_MAX_NODES = 4000;
+const TERMINAL_MAX_NODES = 1200;
+const TERMINAL_MAX_CHARS = 500000;
 const RX_IDLE_DEFAULT_MS = 10;
 const TEXT_COMMAND_PLACEHOLDER = "Enter AT command (e.g. at+ab info)";
 const HEX_COMMAND_PLACEHOLDER = "Enter HEX bytes (e.g. 61 74 2B 61 62 20 69 6E 66 6F)";
@@ -11,7 +12,7 @@ const HEX_COMMAND_PLACEHOLDER = "Enter HEX bytes (e.g. 61 74 2B 61 62 20 69 6E 6
 function createTerminalPage({
     rootSelector = "#view-terminal",
     serialSession,
-    serialBus,
+    terminalLog = null,
     debugLog = () => {},
     createResizeController = null,
 } = {}) {
@@ -44,24 +45,32 @@ function createTerminalPage({
     let textRxBuffer = "";
     let rxFlushTimer = null;
     let disposed = false;
-    let unsubscribeTerminalData = null;
+    let unsubscribeTerminalLog = null;
 
-    const terminalLogStore = appModules.createTerminalLogStore({ debugLog });
+    const ownsTerminalLog = !terminalLog;
+    const logService = terminalLog || appModules.createTerminalLogService({
+        store: appModules.createTerminalLogStore({ debugLog }),
+        debugLog,
+    });
     const consoleView = appModules.createUartConsole({
         outputElement: terminalOutput,
         copyButton: copyTerminalOutputBtn,
         exportButton: exportTerminalLogBtn,
         clearButton: clearTerminalOutputBtn,
         noticeElement: terminalNotice,
-        themeApi: getTerminalThemeApi(),
+        themeApi: appModules.terminalTheme || null,
+        themeSelect: terminalThemeSelect,
         autoScrollToggle,
         maxNodes: TERMINAL_MAX_NODES,
-        getExportFileName: () => `uart-log-${formatLogFilenameDate(new Date())}.txt`,
-        getExportText: () => terminalLogStore ? terminalLogStore.exportText() : "",
+        maxChars: TERMINAL_MAX_CHARS,
+        flushIntervalMs: 10,
+        trimTargetRatio: 0.8,
+        getExportFileName: () => `uart-log-${appModules.formatFilenameTimestamp(new Date())}.txt`,
+        getExportText: () => logService.exportText(),
         onClear: async () => {
             clearUartRxBuffer();
             uartAtLineStart = true;
-            if (terminalLogStore) await terminalLogStore.clear();
+            await logService.clear();
         },
         clearNotice: "Cleared terminal and log",
         debugLog,
@@ -71,16 +80,7 @@ function createTerminalPage({
             return;
         }
         uartAtLineStart = true;
-    };
-    const handleTerminalThemeChange = () => {
-        if (disposed || !terminalThemeSelect) {
-            return;
-        }
-        const themeApi = getTerminalThemeApi();
-        const nextTheme = themeApi
-            ? themeApi.save(terminalThemeSelect.value)
-            : terminalThemeSelect.value;
-        applyTerminalTheme(nextTheme);
+        logService.setTimestampEnabled(isUartTimeEnabled());
     };
     const handleHexToggleChange = () => {
         if (disposed) {
@@ -151,8 +151,11 @@ function createTerminalPage({
     if (rxIdleInput) {
         rxIdleInput.value = String(RX_IDLE_DEFAULT_MS);
     }
+    logService.setTimestampEnabled(isUartTimeEnabled());
+    unsubscribeTerminalLog = logService.subscribe("terminal-page", renderLogEntry, {
+        replay: Boolean(terminalOutput && !terminalOutput.textContent),
+    });
     updateCommandPlaceholder();
-    applyTerminalTheme(loadTerminalTheme());
 
     const quickSendPanel = createTerminalQuickSendPanel({
         rootSelector: `${rootSelector} #quickSendPanel`,
@@ -164,20 +167,11 @@ function createTerminalPage({
         createResizeController,
     });
 
-    if (serialBus) {
-        unsubscribeTerminalData = serialBus.subscribeData("terminal", data => {
-            handleSerialData(data);
-        });
-    }
-
     bindEvents();
 
     function bindEvents() {
         if (showLineTimeToggle) {
             showLineTimeToggle.addEventListener("change", handleShowLineTimeChange);
-        }
-        if (terminalThemeSelect) {
-            terminalThemeSelect.addEventListener("change", handleTerminalThemeChange);
         }
         if (hexSendToggle) {
             hexSendToggle.addEventListener("change", handleHexToggleChange);
@@ -202,82 +196,59 @@ function createTerminalPage({
         }
     }
 
-    function writeTerminalText(text, className) {
-        consoleView.appendText(text, className);
-    }
-
-    function writeTerminalFragment(fragment) {
-        consoleView.appendFragment(fragment);
-    }
-
     function writeSystem(text) {
-        appendTerminalLog({ dir: "system", mode: "text", text });
-        writeTerminalText(text, "terminal-system");
+        logService.publish({
+            source: "terminal",
+            kind: "system",
+            mode: "text",
+            text,
+            timestamp: false,
+        });
     }
 
     function writeError(text) {
-        appendTerminalLog({ dir: "system", mode: "text", text });
-        writeTerminalText(text, "terminal-error");
+        logService.publish({
+            source: "terminal",
+            kind: "error",
+            mode: "text",
+            text,
+            timestamp: false,
+        });
     }
 
     function writeTxEcho(text, { hex = false } = {}) {
         const line = `${text}\n`;
-        const txDate = new Date();
-        const logText = isUartTimeEnabled()
-            ? `${formatTimestampPrefix(txDate)}${line}`
-            : line;
-        appendTerminalLog({ dir: "tx", mode: hex ? "hex" : "text", text: logText });
-
-        const fragment = document.createDocumentFragment();
-        if (isUartTimeEnabled()) {
-            writeTerminalTime(fragment, txDate);
-        }
-        const span = document.createElement("span");
-        span.className = "terminal-tx";
-        span.appendChild(document.createTextNode(line));
-        fragment.appendChild(span);
-        writeTerminalFragment(fragment);
-    }
-
-    function writeTerminalRxView(text) {
-        writeTerminalText(text, "terminal-rx");
-    }
-
-    function appendTerminalLog(entry) {
-        if (!terminalLogStore || !entry || !entry.text) {
-            return;
-        }
-
-        terminalLogStore.append({
-            ts: Date.now(),
-            ...entry,
+        logService.publish({
+            source: "terminal",
+            kind: "tx",
+            mode: hex ? "hex" : "text",
+            text: line,
         });
     }
 
-    function writeTerminalTime(fragment, date = new Date()) {
+    function renderLogEntry(entry) {
+        if (disposed || !entry || !entry.text) return;
+        const classNames = {
+            tx: "terminal-tx",
+            rx: "terminal-rx",
+            system: "terminal-system",
+            error: "terminal-error",
+        };
+        if (!entry.timestampText) {
+            consoleView.appendText(entry.text, classNames[entry.kind] || "terminal-system");
+            return;
+        }
+
         const span = document.createElement("span");
         span.className = "terminal-time";
-        span.appendChild(document.createTextNode(`[${formatTimestampMs(date)}] `));
+        span.appendChild(document.createTextNode(entry.timestampText));
+        const textSpan = document.createElement("span");
+        textSpan.className = classNames[entry.kind] || "terminal-system";
+        textSpan.appendChild(document.createTextNode(entry.text));
+        const fragment = document.createDocumentFragment();
         fragment.appendChild(span);
-    }
-
-    function loadTerminalTheme() {
-        const themeApi = getTerminalThemeApi();
-        return themeApi ? themeApi.load() : "bright-dark";
-    }
-
-    function applyTerminalTheme(theme) {
-        const themeApi = getTerminalThemeApi();
-        const nextTheme = consoleView.setTheme(theme);
-        if (themeApi) {
-            themeApi.syncSelect(terminalThemeSelect, nextTheme);
-        } else if (terminalThemeSelect) {
-            terminalThemeSelect.value = nextTheme;
-        }
-    }
-
-    function getTerminalThemeApi() {
-        return appModules.terminalTheme || null;
+        fragment.appendChild(textSpan);
+        consoleView.appendFragment(fragment);
     }
 
     function scrollTerminalOnShow() {
@@ -292,32 +263,39 @@ function createTerminalPage({
 
     function writeUartData(data) {
         if (!isUartTimeEnabled()) {
-            writeTerminalRxView(data);
-            appendTerminalLog({ dir: "rx", mode: "text", text: data });
+            logService.publish({
+                source: "uart",
+                kind: "rx",
+                mode: "text",
+                text: data,
+                timestamp: false,
+            });
             uartAtLineStart = /(\r|\n)$/.test(data);
             return;
         }
 
-        const fragment = document.createDocumentFragment();
-        const timestampDate = new Date();
-        let logText = "";
+        const timestamp = Date.now();
         let rxText = "";
+        let rxTextHasTimestamp = false;
 
         function flushRxText() {
             if (!rxText) return;
-            const span = document.createElement("span");
-            span.className = "terminal-rx";
-            span.appendChild(document.createTextNode(rxText));
-            fragment.appendChild(span);
-            logText += rxText;
+            logService.publish({
+                source: "uart",
+                kind: "rx",
+                mode: "text",
+                text: rxText,
+                ts: timestamp,
+                timestamp: rxTextHasTimestamp,
+            });
             rxText = "";
+            rxTextHasTimestamp = false;
         }
 
         for (const char of data) {
             if (uartAtLineStart && char !== "\r" && char !== "\n") {
                 flushRxText();
-                writeTerminalTime(fragment, timestampDate);
-                logText += formatTimestampPrefix(timestampDate);
+                rxTextHasTimestamp = true;
                 uartAtLineStart = false;
             }
 
@@ -328,8 +306,6 @@ function createTerminalPage({
         }
 
         flushRxText();
-        writeTerminalFragment(fragment);
-        appendTerminalLog({ dir: "rx", mode: "text", text: logText });
     }
 
     function writeUartHexData(bytes) {
@@ -389,20 +365,12 @@ function createTerminalPage({
         if (!output) return;
 
         const line = `${output}\n`;
-        if (isUartTimeEnabled()) {
-            const timestampDate = new Date();
-            const fragment = document.createDocumentFragment();
-            writeTerminalTime(fragment, timestampDate);
-            const span = document.createElement("span");
-            span.className = "terminal-rx";
-            span.appendChild(document.createTextNode(line));
-            fragment.appendChild(span);
-            writeTerminalFragment(fragment);
-            appendTerminalLog({ dir: "rx", mode: "hex", text: `${formatTimestampPrefix(timestampDate)}${line}` });
-        } else {
-            writeTerminalRxView(line);
-            appendTerminalLog({ dir: "rx", mode: "hex", text: line });
-        }
+        logService.publish({
+            source: "uart",
+            kind: "rx",
+            mode: "hex",
+            text: line,
+        });
         uartAtLineStart = true;
     }
 
@@ -497,10 +465,6 @@ function createTerminalPage({
         return Boolean(showLineTimeToggle && showLineTimeToggle.checked);
     }
 
-    function formatTimestampPrefix(date) {
-        return `[${formatTimestampMs(date)}] `;
-    }
-
     function loadCommandHistory() {
         try {
             const value = JSON.parse(localStorage.getItem(COMMAND_HISTORY_KEY) || "[]");
@@ -550,34 +514,6 @@ function createTerminalPage({
         atCommandInput.setSelectionRange(atCommandInput.value.length, atCommandInput.value.length);
     }
 
-    function terminalKeyToSerialText(event) {
-        if (event.ctrlKey || event.altKey || event.metaKey) {
-            return null;
-        }
-        const arrowKeySequences = {
-            ArrowUp: "\u001b[A",
-            ArrowDown: "\u001b[B",
-            ArrowRight: "\u001b[C",
-            ArrowLeft: "\u001b[D",
-        };
-        if (arrowKeySequences[event.key]) {
-            return arrowKeySequences[event.key];
-        }
-        if (event.key === "Enter") {
-            return appendNewlineToggle && appendNewlineToggle.checked ? "\r\n" : "\r";
-        }
-        if (event.key === "Backspace") {
-            return "\b";
-        }
-        if (event.key === "Tab") {
-            return "\t";
-        }
-        if (event.key.length === 1) {
-            return event.key;
-        }
-        return null;
-    }
-
     function isTerminalControlKey(event) {
         return ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape", "Delete"].includes(event.key);
     }
@@ -602,7 +538,11 @@ function createTerminalPage({
         if (disposed) {
             return;
         }
-        const text = terminalKeyToSerialText(event);
+        const text = appModules.encodeUartKey(event, {
+            enterSequence: appendNewlineToggle && appendNewlineToggle.checked ? "\r\n" : "\r",
+            allowBackspace: true,
+            allowTab: true,
+        });
         if (text === null) return;
 
         event.preventDefault();
@@ -715,14 +655,13 @@ function createTerminalPage({
             return;
         }
         disposed = true;
-        if (typeof unsubscribeTerminalData === "function") {
-            unsubscribeTerminalData();
-            unsubscribeTerminalData = null;
+        if (typeof unsubscribeTerminalLog === "function") {
+            unsubscribeTerminalLog();
+            unsubscribeTerminalLog = null;
         }
         stopIntervalSend();
         clearUartRxBuffer();
         if (showLineTimeToggle) showLineTimeToggle.removeEventListener("change", handleShowLineTimeChange);
-        if (terminalThemeSelect) terminalThemeSelect.removeEventListener("change", handleTerminalThemeChange);
         if (hexSendToggle) hexSendToggle.removeEventListener("change", handleHexToggleChange);
         if (rxIdleInput) rxIdleInput.removeEventListener("change", handleRxIdleChange);
         if (terminalOutput) {
@@ -740,6 +679,9 @@ function createTerminalPage({
             quickSendPanel.dispose();
         }
         consoleView.dispose();
+        if (ownsTerminalLog) {
+            logService.dispose();
+        }
     }
 
     function setTerminalReady(ready) {
@@ -749,26 +691,13 @@ function createTerminalPage({
         if (intervalSendBtn) intervalSendBtn.disabled = !ready;
     }
 
-    function formatTimestampMs(date) {
-        const pad2 = value => String(value).padStart(2, "0");
-        const pad3 = value => String(value).padStart(3, "0");
-        return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}.${pad3(date.getMilliseconds())}`;
-    }
-
-    function formatLogFilenameDate(date) {
-        const pad2 = value => String(value).padStart(2, "0");
-        return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`;
-    }
-
-    // Keep this object as the stable public interface consumed by main.js and sibling pages.
+    // Keep this object as the stable lifecycle interface consumed by the page runtime.
     return Object.freeze({
         handleConnected,
         handleDisconnected,
         handleSessionChanged,
         handleShown,
-        writeSystem,
-        writeError,
-        writeTxEcho,
+        handleSerialData,
         clear,
         stopIntervalSend,
         dispose,

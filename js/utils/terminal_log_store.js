@@ -48,6 +48,8 @@ function createTerminalLogStore({ debugLog = () => {} } = {}) {
 
         const record = {
             ts: entry.ts || Date.now(),
+            source: entry.source || "application",
+            kind: entry.kind || entry.dir || "system",
             dir: entry.dir || "system",
             mode: entry.mode || "text",
             text: String(entry.text),

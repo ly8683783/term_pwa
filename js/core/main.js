@@ -3,7 +3,7 @@ debugLog("main script start");
 const appModules = window.TermPWA || {};
 const APP_CACHE_NAME = appModules.APP_VERSION || "unknown";
 
-if (!appModules.SerialPortManager || !appModules.createSerialEventBus || !appModules.createSerialSession || !appModules.createPageRuntime || !appModules.buildPageDefinitions || !appModules.createUiState) {
+if (!appModules.SerialPortManager || !appModules.createSerialEventBus || !appModules.createSerialSession || !appModules.createPageRuntime || !appModules.buildPageDefinitions || !appModules.createUiState || !appModules.createTerminalLogStore || !appModules.createTerminalLogService) {
     debugLog("core globals missing", {
         SerialPortManager: Boolean(appModules.SerialPortManager),
         createSerialEventBus: Boolean(appModules.createSerialEventBus),
@@ -11,6 +11,8 @@ if (!appModules.SerialPortManager || !appModules.createSerialEventBus || !appMod
         createPageRuntime: Boolean(appModules.createPageRuntime),
         buildPageDefinitions: Boolean(appModules.buildPageDefinitions),
         createUiState: Boolean(appModules.createUiState),
+        createTerminalLogStore: Boolean(appModules.createTerminalLogStore),
+        createTerminalLogService: Boolean(appModules.createTerminalLogService),
     });
     throw new Error("Required core scripts failed to load.");
 }
@@ -53,8 +55,14 @@ let serviceWorkerRefreshing = false;
 let appDisposed = false;
 let deviceProfilePromise = null;
 let manualDeviceSelector = null;
+let connectionLifecycleState = "disconnected";
 const pageRegistry = new Map();
 const serviceRegistry = new Map();
+const terminalLog = appModules.createTerminalLogService({
+    store: appModules.createTerminalLogStore({ debugLog }),
+    debugLog,
+});
+serviceRegistry.set("terminalLog", terminalLog);
 const pageRuntime = appModules.createPageRuntime({
     pageRegistry,
     hasCapability: hasActiveCapability,
@@ -134,21 +142,7 @@ function onDataReceived(data, bytes) {
     serialBus.emitData({ text: data, bytes });
 }
 
-function onDisconnect() {
-    debugLog("serial disconnected");
-    if (serialSession) {
-        serialSession.reset();
-    }
-    uiState.setActiveDeviceProfile("UNKNOWN", "Serial disconnected.", {
-        source: "unknown",
-        reason: "disconnect",
-    });
-    dispatchPageLifecycle("onSerialDisconnect");
-    updateUI(false);
-    updatePortList().catch(error => console.error("Port list update failed:", error));
-}
-
-const serialManager = new appModules.SerialPortManager(onDataReceived, onDisconnect);
+const serialManager = new appModules.SerialPortManager(onDataReceived);
 debugLog("serial manager created", { supported: serialManager.isSupported() });
 const serialBus = appModules.createSerialEventBus();
 debugLog("serial event bus created");
@@ -230,9 +224,8 @@ function initializePages() {
         appModules,
         serialManager,
         serialSession,
-        serialBus,
+        terminalLog,
         debugLog,
-        getPage,
         getService,
         switchView,
         isPageActive: viewId => pageRuntime.getActiveViewId() === viewId,
@@ -260,12 +253,24 @@ function createPageSafely(definition) {
 }
 
 function registerPageSubscriptions() {
+    const subscribeMethods = {
+        data: serialBus.subscribeData,
+        text: serialBus.subscribeText,
+        bytes: serialBus.subscribeBytes,
+    };
+
     pageRegistry.forEach(definition => {
         (definition.subscriptions || []).forEach(subscription => {
             try {
-                const unsubscribe = serialBus.subscribeText(
-                    subscription.channel,
-                    subscription.handler(definition.page)
+                const type = subscription.type || "text";
+                const subscribe = subscribeMethods[type];
+                if (typeof subscribe !== "function") {
+                    throw new Error(`unsupported serial subscription type: ${type}`);
+                }
+                const unsubscribe = subscribe(
+                    subscription.owner,
+                    subscription.handler(definition.page),
+                    subscription.options || {}
                 );
                 if (typeof unsubscribe === "function") {
                     definition.unsubscribers.push(unsubscribe);
@@ -515,17 +520,7 @@ async function switchConnectedPort(selectedValue) {
         }
 
         debugLog("switch serial port start", { selectedValue });
-        dispatchPageLifecycle("beforePortSwitch");
-        serialSession.reset();
-        uiState.setActiveDeviceProfile("UNKNOWN", "Switching serial device...", {
-            source: "unknown",
-            reason: "port-switch",
-        });
-        
-        const disconnectPromise = serialManager.disconnect({ notify: false });
-        updateUI();
-        await disconnectPromise;
-        
+        await disconnectCurrentDevice("port-switch");
         await performConnection(nextPort);
         debugLog("switch serial port success", { selectedValue });
     } catch (error) {
@@ -580,11 +575,13 @@ async function performConnection(portObj) {
     const connectPromise = serialManager.connect(portObj, 115200);
     updateUI();
     const connectedPort = await connectPromise;
+    debugLog("serial connect success");
+    notifyConnected();
+    updateSessionUI();
+    updateUI();
     if (connectedPort) {
         await updatePortList();
     }
-    debugLog("serial connect success");
-    updateUI();
     
     if (autoDetectToggle.checked) {
         uiState.setActiveDeviceProfile("UNKNOWN", "Detecting device...", {
@@ -599,30 +596,56 @@ async function performConnection(portObj) {
         });
     }
 
-    dispatchPageLifecycle("afterDeviceConnected", {
-        activeViewId: pageRuntime.getActiveViewId(),
-        profileName: uiState.getActiveDeviceProfileName(),
-    });
 }
 
-async function tryDisconnect() {
+async function disconnectCurrentDevice(reason) {
+    const context = { reason };
+    dispatchPageLifecycle("beforeDisconnect", context);
+
+    const disconnectPromise = serialManager.disconnect({ notify: false });
+    updateUI();
+
+    let disconnectError = null;
+    try {
+        await disconnectPromise;
+    } catch (error) {
+        disconnectError = error;
+    }
+
+    if (!serialManager.isConnected()) {
+        serialSession.reset();
+        const statusText = reason === "physical-loss"
+            ? "Serial disconnected."
+            : reason === "port-switch"
+                ? "Switching serial device..."
+                : "Disconnected.";
+        uiState.setActiveDeviceProfile("UNKNOWN", statusText, {
+            source: "unknown",
+            reason,
+        });
+        notifyDisconnected(context);
+    }
+
+    try {
+        await updatePortList();
+    } finally {
+        updateUI();
+    }
+
+    if (disconnectError) {
+        throw disconnectError;
+    }
+}
+
+async function tryDisconnect(reason = "user-request") {
     if (serialManager.isBusy()) {
         return;
     }
 
-    debugLog("tryDisconnect start");
+    debugLog("tryDisconnect start", { reason });
     try {
-        dispatchPageLifecycle("beforeDisconnect");
-        uiState.setActiveDeviceProfile("UNKNOWN", "Disconnecting...", {
-            source: "unknown",
-            reason: "disconnect",
-        });
-        const disconnectPromise = serialManager.disconnect();
-        updateUI();
-        await disconnectPromise;
-        await updatePortList();
-        debugLog("tryDisconnect success");
-        updateUI();
+        await disconnectCurrentDevice(reason);
+        debugLog("tryDisconnect success", { reason });
     } catch (error) {
         debugLog("tryDisconnect failed", error);
         console.error("Disconnect failed:", error);
@@ -643,7 +666,6 @@ function updateUI(connected = serialManager.isConnected()) {
         connectBtn.classList.remove('connected');
         connectText.innerText = "Connecting...";
         uiState.setStatusMessageText("Status: Connecting...");
-        dispatchPageLifecycle("onDisconnected", "Status: serial connection is busy.");
         uiState.renderWelcomeDevice("Connecting...");
         return;
     }
@@ -652,7 +674,6 @@ function updateUI(connected = serialManager.isConnected()) {
         connectBtn.classList.add('connected');
         connectText.innerText = "Disconnecting...";
         uiState.setStatusMessageText("Status: Disconnecting...");
-        dispatchPageLifecycle("onDisconnected", "Status: serial connection is busy.");
         uiState.renderWelcomeDevice("Disconnecting...");
         return;
     }
@@ -660,16 +681,31 @@ function updateUI(connected = serialManager.isConnected()) {
     if (connected) {
         connectBtn.classList.add('connected');
         connectText.innerText = "Disconnect";
-        dispatchPageLifecycle("onConnected");
-        updateSessionUI();
         uiState.renderWelcomeDevice();
     } else {
         connectBtn.classList.remove('connected');
         connectText.innerText = "Connect";
         uiState.setStatusMessageValue("Disconnected", "disconnected");
-        dispatchPageLifecycle("onDisconnected");
         uiState.renderWelcomeDevice("Connect a device, then detect it.");
     }
+}
+
+function notifyConnected() {
+    if (connectionLifecycleState === "connected") {
+        return;
+    }
+    connectionLifecycleState = "connected";
+    debugLog("serial lifecycle connected");
+    dispatchPageLifecycle("onConnected");
+}
+
+function notifyDisconnected(context) {
+    if (connectionLifecycleState === "disconnected") {
+        return;
+    }
+    connectionLifecycleState = "disconnected";
+    debugLog("serial lifecycle disconnected", context);
+    dispatchPageLifecycle("onDisconnected", context);
 }
 
 function updateSessionUI() {
@@ -782,7 +818,7 @@ if (serialManager.isSupported()) {
     navigator.serial.addEventListener('disconnect', (e) => {
         debugLog("navigator serial disconnect event");
         if (serialManager.port === e.target) {
-            tryDisconnect();
+            tryDisconnect("physical-loss");
             return;
         }
         updatePortList();

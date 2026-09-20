@@ -18,7 +18,7 @@ const renderTopology = window.TermPWA.renderTopology;
 function createNetViewPage({
     serialManager,
     serialSession,
-    writeTerminal = () => {},
+    terminalLog = null,
     selectors = {},
 } = {}) {
     const startButton = document.querySelector(selectors.startButton || "#btnStartNetView");
@@ -53,11 +53,11 @@ function createNetViewPage({
     const handleStopClick = () => {
         stop();
         redraw();
-        writeTerminal("> [NetView Stopped]\n");
+        publishTerminalLog("> [NetView Stopped]\n");
     };
     const handleClearClick = () => {
         clear();
-        writeTerminal("> [NetView Cleared]\n");
+        publishTerminalLog("> [NetView Cleared]\n");
     };
     const handleWindowResize = () => {
         clearTimeout(drawTimer);
@@ -68,6 +68,16 @@ function createNetViewPage({
     stopButton.addEventListener("click", handleStopClick);
     clearButton.addEventListener("click", handleClearClick);
     window.addEventListener("resize", handleWindowResize);
+
+    function publishTerminalLog(text) {
+        if (!terminalLog || typeof terminalLog.publish !== "function") return;
+        terminalLog.publish({
+            source: "netview",
+            kind: "tx",
+            mode: "text",
+            text,
+        });
+    }
 
     function isCollecting() {
         return state !== "idle";
@@ -161,7 +171,7 @@ function createNetViewPage({
                 stop("Status: failed to parse at+ab info; missing Node Addr or Publish Addr.");
             }
         }, NETVIEW_INFO_TIMEOUT_MS);
-        writeTerminal("> [NetView Started] at+ab info\n");
+        publishTerminalLog("> [NetView Started] at+ab info\n");
     }
 
     function stop(message = null) {
@@ -220,7 +230,7 @@ function createNetViewPage({
         groupTag.innerText = `Group ${groupAddr}`;
         setStatus(`Status: Local ${localNode}, starting group ${groupAddr} refresh...`);
 
-        writeTerminal(`> [NetView] Local=${localNode} Group=${groupAddr}\n`);
+        publishTerminalLog(`> [NetView] Local=${localNode} Group=${groupAddr}\n`);
         await sendLoraNetCommand();
     }
 
@@ -247,7 +257,7 @@ function createNetViewPage({
                 })));
             }
         }, NETVIEW_RESPONSE_TIMEOUT_MS);
-        writeTerminal(`> [NetView Refresh] ${cmd}\n`);
+        publishTerminalLog(`> [NetView Refresh] ${cmd}\n`);
     }
 
     function armResponseIdleTimer() {
