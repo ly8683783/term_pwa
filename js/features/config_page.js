@@ -15,6 +15,7 @@ function createConfigPage({
 } = {}) {
     const root = document.querySelector(rootSelector);
     let activeConfigProfileContext = null;
+    let activeDeviceName = "";
     let itemByVar = new Map();
     let itemByName = new Map();
     let values = new Map();
@@ -99,6 +100,10 @@ function createConfigPage({
         root.querySelector("#configImportBtn").addEventListener("click", () => chooseImportJson().catch(handleError));
         root.querySelector("#configImportInput").addEventListener("change", event => importJson(event).catch(handleError));
 
+        getActiveItems().forEach(item => {
+            updateControl(item);
+            updateRowState(item);
+        });
         updateButtons();
     }
 
@@ -451,7 +456,9 @@ function createConfigPage({
             return;
         }
         connected = true;
-        setStatus("Connected. Open Configuration or click Read From Device.");
+        setStatus(hasActiveProfile()
+            ? `Connected with ${activeDeviceName || getActiveProfileName()} selected. Click Read From Device.`
+            : "Connected. Open Configuration or click Read From Device.");
         updateButtons();
     }
 
@@ -467,8 +474,10 @@ function createConfigPage({
         endSession();
         clearPendingImport();
         clearDeviceState();
-        setActiveProfile(null);
-        setStatus("Disconnected.");
+        setActiveProfile(getActiveProfileName());
+        setStatus(hasActiveProfile()
+            ? `${activeDeviceName || getActiveProfileName()} profile preview. Connect a device to continue.`
+            : "Disconnected.");
         updateButtons();
     }
 
@@ -484,8 +493,10 @@ function createConfigPage({
         endSession();
         clearPendingImport();
         clearDeviceState();
-        setActiveProfile(null);
-        setStatus(message);
+        setActiveProfile(getActiveProfileName());
+        setStatus(hasActiveProfile()
+            ? `${activeDeviceName || getActiveProfileName()} profile preview. ${message}`
+            : message);
         updateButtons();
     }
 
@@ -499,10 +510,18 @@ function createConfigPage({
         }
     }
 
-    function handleDeviceChanged(isConfigVisible = false) {
+    function handleDeviceChanged({
+        profileName = "UNKNOWN",
+        deviceName = "Unknown",
+        configProfile = null,
+        connected: nextConnected = connected,
+        readImmediately = false,
+    } = {}) {
         if (disposed) {
             return;
         }
+        connected = Boolean(nextConnected);
+        activeDeviceName = deviceName;
         readMode = null;
         autoReadDone = false;
         configUnavailableStatus = "";
@@ -510,10 +529,23 @@ function createConfigPage({
         endSession();
         clearPendingImport();
         clearDeviceState();
-        setActiveProfile(null);
-        setStatus("Device changed. Configuration must be read again.");
+        const validConfigProfile = configProfile && window.TermPWA.CONFIG_PROFILES[configProfile]
+            ? configProfile
+            : null;
+        setActiveProfile(validConfigProfile);
+        if (validConfigProfile && connected) {
+            setStatus("Device changed. Configuration must be read again.");
+        } else if (validConfigProfile) {
+            setStatus(`${deviceName} profile preview. Connect a device to continue.`);
+        } else if (profileName !== "UNKNOWN") {
+            setStatus(`${deviceName} does not support Configuration.`);
+        } else {
+            setStatus(connected
+                ? "Connected. Select or detect a device type."
+                : "Select a device type to preview Configuration.");
+        }
         updateButtons();
-        if (connected && isConfigVisible) {
+        if (connected && readImmediately) {
             autoReadDone = true;
             refreshFromDevice().catch(handleError);
         }
@@ -589,6 +621,8 @@ function createConfigPage({
         let status = "Writable";
         if (isReadonlyItem(item)) {
             status = "Read only";
+        } else if (!connected) {
+            status = "Profile preview; device not connected";
         } else if (!loaded.has(item.varNo)) {
             status = "Not returned by at+ab config";
         }
@@ -763,11 +797,6 @@ function createConfigPage({
     function isReading() {
         return readMode !== null;
     }
-
-    getActiveItems().forEach(item => {
-        updateControl(item);
-        updateRowState(item);
-    });
 
     function dispose() {
         if (disposed) {

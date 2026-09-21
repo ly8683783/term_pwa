@@ -188,8 +188,7 @@
                         .html(`链路: ${Utils.getShortMac(d.source.id)} ↔ ${Utils.getShortMac(d.target.id)}\nRSSI: ${d.rssi} dBm\n状态: ${d.state}`);
                 })
                 .on("mousemove", (event) => {
-                    this.tooltip.style("left", (event.pageX + 10) + "px")
-                        .style("top", (event.pageY + 10) + "px");
+                    this._moveTooltip(event);
                 })
                 .on("mouseout", () => this.tooltip.style("opacity", 0));
         }
@@ -227,8 +226,7 @@
                         .html(`MAC: ${d.id}${isOrigin}\nHop: ${d.hop}\nLinks: ${d.links}`);
                 })
                 .on("mousemove", (event) => {
-                    this.tooltip.style("left", (event.pageX + 10) + "px")
-                        .style("top", (event.pageY + 10) + "px");
+                    this._moveTooltip(event);
                 })
                 .on("mouseout", () => this.tooltip.style("opacity", 0));
 
@@ -249,6 +247,33 @@
                 .text(d => d.hop === 0 ? "GW" : `Hop ${d.hop}`);
             
             return group;
+        }
+
+        _moveTooltip(event) {
+            const tooltip = this.tooltip.node();
+            const container = tooltip && tooltip.parentElement;
+            if (!tooltip || !container) {
+                return;
+            }
+
+            const gap = 10;
+            const bounds = container.getBoundingClientRect();
+            const pointerX = event.clientX - bounds.left;
+            const pointerY = event.clientY - bounds.top;
+            const tooltipWidth = tooltip.offsetWidth;
+            const tooltipHeight = tooltip.offsetHeight;
+            const maxLeft = Math.max(0, container.clientWidth - tooltipWidth);
+            const maxTop = Math.max(0, container.clientHeight - tooltipHeight);
+            const preferredLeft = pointerX + gap + tooltipWidth <= container.clientWidth
+                ? pointerX + gap
+                : pointerX - tooltipWidth - gap;
+            const preferredTop = pointerY + gap + tooltipHeight <= container.clientHeight
+                ? pointerY + gap
+                : pointerY - tooltipHeight - gap;
+
+            this.tooltip
+                .style("left", `${Math.max(0, Math.min(maxLeft, preferredLeft))}px`)
+                .style("top", `${Math.max(0, Math.min(maxTop, preferredTop))}px`);
         }
 
         _bindTick(sim, nodes, link, edgeLabel, node, width, height) {

@@ -170,9 +170,17 @@
                 onUnavailable: (page, message) => page.handleUnavailable(message),
                 onSessionChanged: page => page.handleSessionChanged(),
                 onDeviceProfileChanged: (page, context = {}) => {
-                    const shouldReadImmediately = context.activeViewId === "view-config" &&
+                    const deviceProfile = appModules.getDeviceProfile(context.profileName);
+                    const connected = serialManager.isConnected();
+                    const readImmediately = connected && context.activeViewId === "view-config" &&
                         (context.reason === "user-detect" || context.reason === "manual-selection");
-                    page.handleDeviceChanged(shouldReadImmediately);
+                    page.handleDeviceChanged({
+                        profileName: context.profileName || "UNKNOWN",
+                        deviceName: deviceProfile.name || context.profileName || "Unknown",
+                        configProfile: deviceProfile.configProfile || null,
+                        connected,
+                        readImmediately,
+                    });
                 },
                 subscriptions: [
                     { type: "text", owner: "config", handler: page => text => page.handleSerialData(text) },

@@ -179,12 +179,14 @@ manualDeviceSelector = appModules.createManualDeviceSelector({
     appModules,
     getProfiles: appModules.getManualDeviceProfiles,
     getSelection: () => uiState.getActiveDeviceSelection(),
-    isConnected: () => serialManager.isConnected(),
     isBusy: () => serialManager.isBusy(),
     onApply: selectedProfile => {
+        const statusText = serialManager.isConnected()
+            ? `${selectedProfile.name} selected manually.`
+            : `${selectedProfile.name} selected manually. Connect a device to continue.`;
         uiState.setActiveDeviceProfile(
             selectedProfile.profileName,
-            `${selectedProfile.name} selected manually.`,
+            statusText,
             { source: "manual", reason: "manual-selection" }
         );
         debugLog("manual device profile selected", { profileName: selectedProfile.profileName });
@@ -583,7 +585,11 @@ async function performConnection(portObj) {
         await updatePortList();
     }
     
-    if (autoDetectToggle.checked) {
+    const selection = uiState.getActiveDeviceSelection();
+    if (selection.source === "manual" && selection.profileName !== "UNKNOWN") {
+        const profile = appModules.getDeviceProfile(selection.profileName);
+        uiState.setWelcomeStatus(`${profile.name} selected manually.`);
+    } else if (autoDetectToggle.checked) {
         uiState.setActiveDeviceProfile("UNKNOWN", "Detecting device...", {
             source: "unknown",
             reason: "connection",
@@ -614,15 +620,21 @@ async function disconnectCurrentDevice(reason) {
 
     if (!serialManager.isConnected()) {
         serialSession.reset();
-        const statusText = reason === "physical-loss"
-            ? "Serial disconnected."
-            : reason === "port-switch"
-                ? "Switching serial device..."
-                : "Disconnected.";
-        uiState.setActiveDeviceProfile("UNKNOWN", statusText, {
-            source: "unknown",
-            reason,
-        });
+        const selection = uiState.getActiveDeviceSelection();
+        if (selection.source === "manual" && selection.profileName !== "UNKNOWN") {
+            const profile = appModules.getDeviceProfile(selection.profileName);
+            uiState.setWelcomeStatus(`${profile.name} selected manually. Connect a device to continue.`);
+        } else {
+            const statusText = reason === "physical-loss"
+                ? "Serial disconnected."
+                : reason === "port-switch"
+                    ? "Switching serial device..."
+                    : "Disconnected.";
+            uiState.setActiveDeviceProfile("UNKNOWN", statusText, {
+                source: "unknown",
+                reason,
+            });
+        }
         notifyDisconnected(context);
     }
 
@@ -686,7 +698,7 @@ function updateUI(connected = serialManager.isConnected()) {
         connectBtn.classList.remove('connected');
         connectText.innerText = "Connect";
         uiState.setStatusMessageValue("Disconnected", "disconnected");
-        uiState.renderWelcomeDevice("Connect a device, then detect it.");
+        uiState.renderWelcomeDevice();
     }
 }
 

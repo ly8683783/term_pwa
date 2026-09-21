@@ -5,7 +5,6 @@
         appModules = window.TermPWA || {},
         getProfiles = () => [],
         getSelection = () => ({ profileName: "UNKNOWN", source: "unknown" }),
-        isConnected = () => false,
         isBusy = () => false,
         onApply = () => {},
     } = {}) {
@@ -29,11 +28,8 @@
 
         function render({ syncSelection = true } = {}) {
             const selection = getSelection() || {};
-            const connected = Boolean(isConnected());
             const busy = Boolean(isBusy());
-            if (!connected) {
-                select.value = "";
-            } else if (syncSelection) {
+            if (syncSelection) {
                 select.value = selection.source === "manual" && profileNames.has(selection.profileName)
                     ? selection.profileName
                     : "";
@@ -43,8 +39,8 @@
             const validProfile = profileNames.has(selectedProfileName);
             const selectionApplied = selection.source === "manual" &&
                 selection.profileName === selectedProfileName;
-            select.disabled = !connected || busy;
-            button.disabled = !connected || busy || !validProfile || selectionApplied;
+            select.disabled = busy;
+            button.disabled = busy || !validProfile || selectionApplied;
             button.textContent = selectionApplied ? "Applied" : "Use This Type";
         }
 
