@@ -46,6 +46,7 @@
         groups = [],
         debugLog = () => {},
         createResizeController = null,
+        cacheVersion = "",
     } = {}) {
         if (!Array.isArray(groups)) {
             throw new Error("Documentation groups must be an array");
@@ -340,7 +341,11 @@
                     note.textContent = `Image unavailable: ${img.alt || "Image"} (${originalSrc})`;
                     img.replaceWith(note);
                 }, { once: true });
-                img.src = new URL(originalSrc, documentUrl).href;
+                const imageUrl = new URL(originalSrc, documentUrl);
+                if (cacheVersion && imageUrl.origin === location.origin) {
+                    imageUrl.searchParams.set("v", cacheVersion);
+                }
+                img.src = imageUrl.href;
             });
             article.querySelectorAll("pre code:not(.language-mermaid)").forEach(code => {
                 window.hljs.highlightElement(code);
@@ -395,6 +400,9 @@
                 }
                 if (!currentDocument) throw new Error("No documents are available yet");
                 documentUrl = new URL(`./docs/${currentDocument.path}`, document.baseURI);
+                if (cacheVersion) {
+                    documentUrl.searchParams.set("v", cacheVersion);
+                }
                 const [Slugger, response] = await Promise.all([
                     loadDependencies(),
                     fetch(documentUrl, { signal: loadAbort.signal }),

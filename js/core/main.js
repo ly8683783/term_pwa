@@ -81,7 +81,7 @@ if (welcomeVersionInfo) {
 }
 
 function registerServiceWorker() {
-    navigator.serviceWorker.register("./service_worker.js")
+    navigator.serviceWorker.register("./service_worker.js", { updateViaCache: "none" })
         .then(registration => {
             debugLog("service worker registered", { scope: registration.scope });
             watchServiceWorkerUpdate(registration);

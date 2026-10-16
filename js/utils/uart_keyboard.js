@@ -23,6 +23,9 @@
         if (event.key === "Backspace") {
             return allowBackspace ? "\b" : null;
         }
+        if (event.key === "Delete") {
+            return "\u007f";
+        }
         if (event.key === "Tab") {
             return allowTab ? "\t" : null;
         }

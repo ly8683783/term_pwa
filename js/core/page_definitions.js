@@ -27,6 +27,7 @@
                         : documentationGroups,
                     debugLog,
                     createResizeController: appModules.createHorizontalResizeController,
+                    cacheVersion: appModules.APP_VERSION || "",
                 }),
                 fallback: () => createNoopPage([
                     "handleShown",

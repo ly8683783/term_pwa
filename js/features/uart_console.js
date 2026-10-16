@@ -233,7 +233,7 @@ function createUartConsole({
         if (!exceedsNodeLimit && !exceedsCharLimit) return;
 
         const ratio = Number.isFinite(trimTargetRatio)
-            ? Math.min(0.95, Math.max(0.1, trimTargetRatio))
+            ? Math.min(1, Math.max(0.1, trimTargetRatio))
             : DEFAULT_TRIM_TARGET_RATIO;
         const targetNodes = Number.isFinite(maxNodes) ? Math.floor(maxNodes * ratio) : Infinity;
         const targetChars = Number.isFinite(maxChars) ? Math.floor(maxChars * ratio) : Infinity;

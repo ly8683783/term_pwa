@@ -23,7 +23,19 @@ Click **Detect Device** after the device finishes starting. A successful detecti
 
 ![WF88-M detected successfully](./assets/device-detected.png)
 
-### 1.3 Automatic Connection
+### 1.3 Select the Device Type Manually
+
+Use **Manual device type** when automatic detection is unavailable or returns the wrong model. You can make this selection before connecting a device.
+
+![Manual device type card in the lower-right corner of the Welcome page](./assets/manual-device-type.png)
+
+1. Select the hardware model under **Device type**.
+2. Click **Use This Type**. The button changes to **Applied**.
+3. Connect the device. The selected type remains active and automatic detection is skipped.
+
+The manual type controls which device-specific pages and Configuration fields are available. Confirm that it matches the connected hardware before changing configuration. To replace it with a detected type, connect the device and click **Detect Device**.
+
+### 1.4 Automatic Connection
 
 ![Auto-connect and Auto-detect switches](./assets/automatic-connection.png)
 

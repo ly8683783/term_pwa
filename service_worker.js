@@ -6,7 +6,10 @@ try {
     throw new Error("Service Worker: unable to load docs/catalog.js; update cancelled.", { cause: error });
 }
 
-const APP_VERSION = (self.TermPWA && self.TermPWA.APP_VERSION) || "dev";
+const APP_VERSION = self.TermPWA?.APP_VERSION;
+if (typeof APP_VERSION !== "string" || !APP_VERSION) {
+    throw new Error("Service Worker: APP_VERSION is unavailable; update cancelled.");
+}
 const CORE_CACHE_NAME = `term-pwa-${APP_VERSION}`;
 const DOCS_CACHE_NAME = `term-pwa-docs-${APP_VERSION}`;
 const APP_BASE_URL = new URL("./", self.location.href);

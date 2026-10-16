@@ -9,6 +9,7 @@
             "help/assets/serial-port-picker.png",
             "help/assets/connected-status.png",
             "help/assets/device-detected.png",
+            "help/assets/manual-device-type.png",
             "help/assets/automatic-connection.png",
             "help/assets/terminal-overview.png",
             "help/assets/terminal-command-controls.png",

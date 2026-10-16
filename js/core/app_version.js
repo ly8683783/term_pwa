@@ -1,4 +1,4 @@
 (function (root) {
     root.TermPWA = root.TermPWA || {};
-    root.TermPWA.APP_VERSION = "20260921B";
+    root.TermPWA.APP_VERSION = "20261016B";
 })(typeof self !== "undefined" ? self : globalThis);
