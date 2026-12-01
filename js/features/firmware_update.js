@@ -1,6 +1,7 @@
 (function () {
 const appModules = window.TermPWA || {};
-const FIRMWARE_MAX_NODES = 4000;
+const FIRMWARE_MAX_NODES = 6000;
+const FIRMWARE_TRIM_TARGET_RATIO = 2 / 3;
 
 function createFirmwareUpdateDialog({
     serialManager,
@@ -41,7 +42,7 @@ function createFirmwareUpdateDialog({
         themeApi: appModules.terminalTheme || null,
         maxNodes: FIRMWARE_MAX_NODES,
         flushIntervalMs: 10,
-        trimTargetRatio: 1,
+        trimTargetRatio: FIRMWARE_TRIM_TARGET_RATIO,
         getExportFileName: () => `firmware-uart-log-${appModules.formatFilenameTimestamp(new Date())}.txt`,
         onClear: () => { isWelcomeShown = false; },
         debugLog,

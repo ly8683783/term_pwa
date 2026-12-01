@@ -1,5 +1,7 @@
 (function () {
 const CONFIG_READ_IDLE_MS = 900;
+const CONFIG_READ_TIMEOUT_MS = 30000;
+const CONFIG_READ_MAX_CHARS = 1024 * 1024;
 
 function createConfigPage({
     serialManager,
@@ -22,9 +24,12 @@ function createConfigPage({
     const deviceValues = new Map();
     const loaded = new Set();
     const dirty = new Set();
+    const readErrors = new Map();
     let connected = false;
     let readBuffer = "";
     let readTimer = null;
+    let readDeadlineTimer = null;
+    let readCompletionNote = "";
     let readMode = null;
     let autoReadDone = false;
     let sessionToken = null;
@@ -115,6 +120,7 @@ function createConfigPage({
             <label class="config-label" for="config-var-${item.varNo}">${escapeHtml(item.name)}</label>
             <div class="config-diff-area">
                 <span class="config-original-value"></span>
+                <span class="config-read-error" id="config-error-${item.varNo}" hidden>Read error</span>
             </div>
             <span class="config-diff-arrow" tabindex="0">--&gt;</span>
             <div class="config-control"></div>
@@ -176,10 +182,11 @@ function createConfigPage({
     }
 
     function setValue(item, value, userChanged) {
+        if (userChanged && isItemDisabled(item)) return;
         const normalized = window.TermPWA.normalizeValue(item, value);
         values.set(item.varNo, normalized);
-        if (userChanged && !isReadonlyItem(item) && loaded.has(item.varNo)) {
-            if (normalized === (deviceValues.get(item.varNo) ?? "")) {
+        if (userChanged && !isReadonlyItem(item)) {
+            if (!readErrors.has(item.varNo) && normalized === (deviceValues.get(item.varNo) ?? "")) {
                 dirty.delete(item.varNo);
             } else {
                 dirty.add(item.varNo);
@@ -194,8 +201,22 @@ function createConfigPage({
         const control = root.querySelector(`#config-var-${item.varNo}`);
         if (!control) return;
         const value = values.get(item.varNo) ?? "";
+        const repairError = getRepairError(item);
         control.disabled = isItemDisabled(item);
+        if (readErrors.has(item.varNo)) {
+            control.setAttribute("aria-invalid", String(!dirty.has(item.varNo) || Boolean(repairError)));
+            control.setAttribute("aria-describedby", `config-error-${item.varNo}`);
+            control.title = repairError || (isReadonlyItem(item)
+                ? readErrors.get(item.varNo)
+                : "Invalid device value. Enter a replacement to apply.");
+        } else {
+            control.removeAttribute("aria-invalid");
+            control.removeAttribute("aria-describedby");
+            control.removeAttribute("title");
+        }
+        control.setCustomValidity(repairError);
         if (item.control === "bool") {
+            control.indeterminate = readErrors.has(item.varNo) && !dirty.has(item.varNo);
             control.checked = value === true || value === "true" || value === "1";
         } else if (item.control === "select") {
             ensureSelectOption(control, value);
@@ -209,10 +230,21 @@ function createConfigPage({
         const row = root.querySelector(`.config-row[data-var-no="${item.varNo}"]`);
         if (!row) return;
         const isReadonly = isReadonlyItem(item);
-        const isMissing = connected && !isReading() && !loaded.has(item.varNo);
+        const readError = readErrors.get(item.varNo);
+        const isMissing = connected && !isReading() && !loaded.has(item.varNo) && !readError;
         row.classList.toggle("readonly", isReadonly);
         row.classList.toggle("missing", isMissing);
+        row.classList.toggle("read-error", Boolean(readError));
         row.classList.toggle("changed", dirty.has(item.varNo));
+        const errorLabel = row.querySelector(".config-read-error");
+        if (errorLabel) {
+            const details = readError
+                ? `${readError}${isReadonly ? "" : " Enter a replacement value."}${getRepairError(item)}`
+                : "";
+            errorLabel.hidden = !readError;
+            errorLabel.title = details;
+            errorLabel.setAttribute("aria-label", readError ? `Read error: ${details}` : "");
+        }
         updateInlineDiff(item);
         updateTooltip(item);
     }
@@ -223,8 +255,9 @@ function createConfigPage({
         const exportBtn = root.querySelector("#configExportBtn");
         const importBtn = root.querySelector("#configImportBtn");
         const canUseSession = connected && serialSession.canWrite("config");
+        const invalidRepair = Array.from(dirty).some(varNo => getRepairError(itemByVar.get(varNo)));
         if (readBtn) readBtn.disabled = !canUseSession || isReading();
-        if (applyBtn) applyBtn.disabled = !canUseSession || isReading() || !hasActiveProfile() || dirty.size === 0;
+        if (applyBtn) applyBtn.disabled = !canUseSession || isReading() || !hasActiveProfile() || dirty.size === 0 || invalidRepair;
         if (exportBtn) exportBtn.disabled = isReading() || !hasActiveProfile() || loaded.size === 0;
         if (importBtn) importBtn.disabled = isReading() || !hasActiveProfile() || loaded.size === 0;
     }
@@ -235,6 +268,8 @@ function createConfigPage({
         }
         ensureConnected();
         const deviceProfile = await ensureDeviceConfigProfile({ reason: "configuration" });
+        if (disposed) return;
+        ensureConnected();
         autoReadDone = true;
         const configProfileName = deviceProfile.configProfile;
         if (!configProfileName || !window.TermPWA.CONFIG_PROFILES[configProfileName]) {
@@ -248,6 +283,7 @@ function createConfigPage({
         }
 
         beginSession();
+        clearReadTimers();
         readMode = null;
         readBuffer = "";
         configUnavailableStatus = "";
@@ -268,6 +304,8 @@ function createConfigPage({
         }
         readMode = "config";
         readBuffer = "";
+        readErrors.clear();
+        readCompletionNote = "";
         loaded.clear();
         dirty.clear();
         deviceValues.clear();
@@ -277,6 +315,7 @@ function createConfigPage({
         });
         setStatus("Reading configuration...");
         updateButtons();
+        readDeadlineTimer = setTimeout(() => finishRead("Read stopped after 30 seconds."), CONFIG_READ_TIMEOUT_MS);
         await serialSession.writeATCommand("config", "at+ab config");
         publishTerminalLog("> [Configuration] at+ab config\n");
         armConfigReadTimer();
@@ -289,12 +328,23 @@ function createConfigPage({
         ensureConnected();
         const pending = Array.from(dirty).sort((a, b) => a - b);
         if (pending.length === 0) return;
+        // A read error has no trusted old value. Only an explicit user edit can
+        // become a repair, and every repair must pass validation before any write.
+        for (const varNo of pending) {
+            const item = itemByVar.get(varNo);
+            const error = getRepairError(item);
+            if (error) {
+                setStatus(`var${varNo} ${item.name}: ${error}`);
+                updateButtons();
+                return;
+            }
+        }
 
         beginSession();
         setStatus(`Applying ${pending.length} changed item(s)...`);
         for (const varNo of pending) {
             const item = itemByVar.get(varNo);
-            if (!item || isReadonlyItem(item) || !loaded.has(varNo)) continue;
+            if (!item || isReadonlyItem(item) || (!loaded.has(varNo) && !readErrors.has(varNo))) continue;
             const value = window.TermPWA.normalizeForCommand(item, values.get(varNo) ?? "");
             const cmd = `at+ab config var${varNo}=${value}`;
             await serialSession.writeATCommand("config", cmd);
@@ -311,20 +361,47 @@ function createConfigPage({
 
     function handleSerialData(text) {
         if (disposed || !isReading()) return;
-        readBuffer += text;
+        const remaining = CONFIG_READ_MAX_CHARS - readBuffer.length;
+        readBuffer += text.slice(0, remaining);
+        if (text.length >= remaining) {
+            finishRead("Read stopped at the receive buffer limit.");
+            return;
+        }
         armConfigReadTimer();
     }
 
     function armConfigReadTimer() {
+        if (disposed || !isReading()) return;
         clearTimeout(readTimer);
-        readTimer = setTimeout(finishRead, CONFIG_READ_IDLE_MS);
+        readTimer = setTimeout(() => finishRead(), CONFIG_READ_IDLE_MS);
     }
 
-    function finishRead() {
-        if (readMode !== "config") return;
+    function clearReadTimers() {
+        clearTimeout(readTimer);
+        clearTimeout(readDeadlineTimer);
+        readTimer = null;
+        readDeadlineTimer = null;
+    }
+
+    function getReadSummary() {
+        const missing = getActiveItems().length - loaded.size - readErrors.size;
+        return `Loaded ${loaded.size} item(s). ${readErrors.size} read error(s). ${missing} item(s) not returned.${readCompletionNote ? ` ${readCompletionNote}` : ""}`;
+    }
+
+    function finishRead(note = "") {
+        if (disposed || readMode !== "config") return;
+        clearReadTimers();
+        readCompletionNote = note;
 
         const result = window.TermPWA.parseConfigList(readBuffer, itemByVar);
-        const count = result.count;
+        readBuffer = "";
+        for (const error of result.errors) {
+            readErrors.set(error.varNo, error.reason);
+            values.delete(error.varNo);
+            deviceValues.delete(error.varNo);
+            dirty.delete(error.varNo);
+            loaded.delete(error.varNo);
+        }
         
         for (const update of result.updates) {
             const { item, value } = update;
@@ -339,10 +416,7 @@ function createConfigPage({
             updateControl(item);
             updateRowState(item);
         });
-        const missing = getActiveItems().length - loaded.size;
-        setStatus(count
-            ? `Loaded ${loaded.size} item(s). ${missing} item(s) not returned. Note: Values are stored in device Flash, not live runtime status.`
-            : "No config rows parsed.");
+        setStatus(`${getReadSummary()} Values are stored in device Flash, not live runtime status.`);
         updateButtons();
         endSession();
         try {
@@ -470,7 +544,8 @@ function createConfigPage({
         readMode = null;
         autoReadDone = false;
         configUnavailableStatus = "";
-        clearTimeout(readTimer);
+        clearReadTimers();
+        readBuffer = "";
         endSession();
         clearPendingImport();
         clearDeviceState();
@@ -489,7 +564,8 @@ function createConfigPage({
         readMode = null;
         autoReadDone = false;
         configUnavailableStatus = "";
-        clearTimeout(readTimer);
+        clearReadTimers();
+        readBuffer = "";
         endSession();
         clearPendingImport();
         clearDeviceState();
@@ -525,7 +601,8 @@ function createConfigPage({
         readMode = null;
         autoReadDone = false;
         configUnavailableStatus = "";
-        clearTimeout(readTimer);
+        clearReadTimers();
+        readBuffer = "";
         endSession();
         clearPendingImport();
         clearDeviceState();
@@ -578,7 +655,8 @@ function createConfigPage({
             return;
         }
         readMode = null;
-        clearTimeout(readTimer);
+        clearReadTimers();
+        readBuffer = "";
         endSession();
         clearPendingImport();
         setStatus(`Error: ${error.message}`);
@@ -611,7 +689,12 @@ function createConfigPage({
     }
 
     function isItemDisabled(item) {
-        return !connected || isReading() || !hasActiveProfile() || isReadonlyItem(item) || !loaded.has(item.varNo);
+        return !connected || isReading() || !hasActiveProfile() || isReadonlyItem(item) || (!loaded.has(item.varNo) && !readErrors.has(item.varNo));
+    }
+
+    function getRepairError(item) {
+        if (!item || !readErrors.has(item.varNo) || !dirty.has(item.varNo)) return "";
+        return window.TermPWA.validateConfigValue(item, String(values.get(item.varNo) ?? "")).error || "";
     }
 
     function updateTooltip(item) {
@@ -619,7 +702,11 @@ function createConfigPage({
         if (!tip) return;
 
         let status = "Writable";
-        if (isReadonlyItem(item)) {
+        if (readErrors.has(item.varNo)) {
+            status = `Read error: ${readErrors.get(item.varNo)}`;
+            if (!isReadonlyItem(item)) status += " Enter a replacement value.";
+            if (getRepairError(item)) status += ` ${getRepairError(item)}`;
+        } else if (isReadonlyItem(item)) {
             status = "Read only";
         } else if (!connected) {
             status = "Profile preview; device not connected";
@@ -721,6 +808,8 @@ function createConfigPage({
     function clearDeviceState() {
         loaded.clear();
         dirty.clear();
+        readErrors.clear();
+        readCompletionNote = "";
         deviceValues.clear();
         values = new Map(getActiveItems().map(item => [item.varNo, item.defaultValue ?? ""]));
     }
@@ -751,9 +840,10 @@ function createConfigPage({
             isReadonlyItem
         });
         applyImportSummary(summary);
-        setStatus(summary.changed
+        const importStatus = summary.changed
             ? `Imported ${summary.changed} changed writable item(s) from ${fileName}. Click Apply Changed to write them.`
-            : `Imported ${fileName}; JSON matches current device configuration.`);
+            : `Imported ${fileName}; no changes to loaded writable items.`;
+        setStatus(`${importStatus} ${getReadSummary()}`);
     }
 
     function applyImportSummary(summary) {
@@ -763,6 +853,7 @@ function createConfigPage({
     }
 
     function setActiveProfile(profileName) {
+        readErrors.clear();
         const profile = profileName ? window.TermPWA.CONFIG_PROFILES[profileName] : null;
         activeConfigProfileContext = profile ? { name: profileName, profile } : null;
         const items = getActiveItems();
@@ -803,8 +894,9 @@ function createConfigPage({
             return;
         }
         disposed = true;
-        clearTimeout(readTimer);
-        readTimer = null;
+        clearReadTimers();
+        readBuffer = "";
+        readErrors.clear();
         readMode = null;
         endSession();
         clearPendingImport();

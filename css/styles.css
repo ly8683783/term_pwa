@@ -839,6 +839,13 @@ textarea:focus {
 .config-label { min-width: 0; color: #5a5f66; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .config-row.readonly .config-label,
 .config-row.missing .config-label { color: #777; }
+.config-row.read-error { background: #fff1f0; }
+.config-row.read-error .config-label,
+.config-read-error { color: #a32222; }
+.config-read-error { font-size: 11px; font-weight: 600; }
+.config-row.read-error input:indeterminate + .slider:before { opacity: 0.3; }
+.config-row.read-error .config-original-value,
+.config-row.read-error .config-diff-arrow { visibility: hidden; }
 .config-diff-area {
     min-width: 0;
 }

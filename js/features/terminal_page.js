@@ -3,8 +3,8 @@ const appModules = window.TermPWA || {};
 
 const COMMAND_HISTORY_KEY = "lr71TerminalCommandHistory";
 const COMMAND_HISTORY_MAX = 50;
-const TERMINAL_MAX_NODES = 1200;
-const TERMINAL_MAX_CHARS = 500000;
+const TERMINAL_MAX_NODES = 6000;
+const TERMINAL_TRIM_TARGET_RATIO = 2 / 3;
 const RX_IDLE_DEFAULT_MS = 10;
 const TEXT_COMMAND_PLACEHOLDER = "Enter AT command (e.g. at+ab info)";
 const HEX_COMMAND_PLACEHOLDER = "Enter HEX bytes (e.g. 61 74 2B 61 62 20 69 6E 66 6F)";
@@ -62,9 +62,8 @@ function createTerminalPage({
         themeSelect: terminalThemeSelect,
         autoScrollToggle,
         maxNodes: TERMINAL_MAX_NODES,
-        maxChars: TERMINAL_MAX_CHARS,
         flushIntervalMs: 10,
-        trimTargetRatio: 0.8,
+        trimTargetRatio: TERMINAL_TRIM_TARGET_RATIO,
         getExportFileName: () => `uart-log-${appModules.formatFilenameTimestamp(new Date())}.txt`,
         getExportText: () => logService.exportText(),
         onClear: async () => {
