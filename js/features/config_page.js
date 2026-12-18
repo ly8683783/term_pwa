@@ -329,11 +329,12 @@ function createConfigPage({
         ensureConnected();
         const pending = Array.from(dirty).sort((a, b) => a - b);
         if (pending.length === 0) return;
-        // A read error has no trusted old value. Only an explicit user edit can
-        // become a repair, and every repair must pass validation before any write.
+        // Validate every pending write. A read error has no trusted old value,
+        // so an explicit repair is also subject to the same validation.
         for (const varNo of pending) {
             const item = itemByVar.get(varNo);
-            const error = getRepairError(item);
+            if (!item || isReadonlyItem(item)) continue;
+            const error = window.TermPWA.validateConfigValue(item, String(values.get(varNo) ?? "")).error || "";
             if (error) {
                 setStatus(`var${varNo} ${item.name}: ${error}`);
                 updateButtons();
