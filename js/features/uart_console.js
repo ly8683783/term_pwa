@@ -36,6 +36,7 @@ function createUartConsole({
     trimTargetRatio = DEFAULT_TRIM_TARGET_RATIO,
     getExportFileName = () => "uart-log.txt",
     getExportText = () => outputElement ? outputElement.textContent : "",
+    beforeExport = async () => {},
     onClear = () => {},
     clearNotice = "",
     debugLog = () => {},
@@ -182,6 +183,7 @@ function createUartConsole({
 
     async function exportText() {
         try {
+            await beforeExport();
             flush();
             const text = await getExportText();
             if (!text) {
@@ -216,6 +218,15 @@ function createUartConsole({
         renderedChars = 0;
         await onClear();
         if (clearNotice) showNotice(clearNotice);
+    }
+
+    function resetDisplay() {
+        cancelPendingFlush();
+        if (outputElement) {
+            outputElement.replaceChildren();
+            outputElement.scrollTop = 0;
+        }
+        renderedChars = 0;
     }
 
     function cancelPendingFlush() {
@@ -289,7 +300,7 @@ function createUartConsole({
         buttonTimers.clear();
     }
 
-    return { appendText, appendFragment, appendRawText, flush, scrollToBottom, clear, setTheme, exportText, showNotice, dispose };
+    return { appendText, appendFragment, appendRawText, flush, scrollToBottom, clear, resetDisplay, setTheme, exportText, showNotice, dispose };
 }
 
 window.TermPWA = { ...appModules, createUartConsole };

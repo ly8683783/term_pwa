@@ -52,6 +52,7 @@ function createConfigPage({
         if (!terminalLog || typeof terminalLog.publish !== "function") return;
         terminalLog.publish({
             source: "configuration",
+            stream: "config",
             kind: "system",
             mode: "text",
             text,

@@ -250,6 +250,7 @@ input:checked + .slider:before { transform: translateX(16px); }
 .terminal-status-button.copy-state-success { color: var(--success-green); border-color: var(--success-green); background: var(--success-green-soft-bg); }
 .terminal-status-button.copy-state-empty { color: var(--warning-yellow-text); border-color: var(--yellow-soft-border-strong); background: var(--yellow-soft-bg); }
 .terminal-status-button.copy-state-failed { color: var(--danger-red-soft-border); border-color: var(--danger-red-soft-border); background: var(--danger-red-soft-bg-2); }
+.terminal-export-scope { max-width: 170px; height: 28px; border: 1px solid #9aa4ae; border-radius: 4px; background: #fff; color: #344054; font-size: 12px; padding: 0 4px; }
 .terminal-container {
     flex-grow: 1;
     display: grid;

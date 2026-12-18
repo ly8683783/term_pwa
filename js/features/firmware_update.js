@@ -21,6 +21,7 @@ function createFirmwareUpdateDialog({
     const terminalOutput = document.querySelector(selectors.terminalOutput || "#firmwareUartOutput");
     const copyOutputButton = document.querySelector(selectors.copyOutputButton || "#copyFirmwareOutputBtn");
     const exportOutputButton = document.querySelector(selectors.exportOutputButton || "#exportFirmwareOutputBtn");
+    const exportScopeSelect = document.querySelector(selectors.exportScope || "#firmwareExportScope");
     const clearOutputButton = document.querySelector(selectors.clearOutputButton || "#clearFirmwareOutputBtn");
     const statusElement = document.querySelector(selectors.status || "#firmwareUpdateStatus");
     const fileInfo = document.querySelector(selectors.fileInfo || "#firmwareFileInfo");
@@ -39,12 +40,20 @@ function createFirmwareUpdateDialog({
         copyButton: copyOutputButton,
         exportButton: exportOutputButton,
         clearButton: clearOutputButton,
+        noticeElement: statusElement,
         themeApi: appModules.terminalTheme || null,
         maxNodes: FIRMWARE_MAX_NODES,
         flushIntervalMs: 10,
         trimTargetRatio: FIRMWARE_TRIM_TARGET_RATIO,
         getExportFileName: () => `firmware-uart-log-${appModules.formatFilenameTimestamp(new Date())}.txt`,
-        onClear: () => { isWelcomeShown = false; },
+        getExportText: () => terminalLog ? terminalLog.exportText({
+            stream: "firmware",
+            connectionId: getSelectedExportConnectionId(),
+        }) : "",
+        onClear: async () => {
+            isWelcomeShown = false;
+            if (terminalLog) await terminalLog.clear({ stream: "firmware" });
+        },
         debugLog,
     });
 
@@ -59,17 +68,6 @@ function createFirmwareUpdateDialog({
         "Tips: You can also click in this console and type directly\n" +
         "      to interact with the device's bootloader menu.\n" +
         "----------------------------------------------------------\n\n";
-
-    function publishTerminalLog(text) {
-        if (!terminalLog || typeof terminalLog.publish !== "function") return;
-        terminalLog.publish({
-            source: "firmware",
-            kind: "system",
-            mode: "text",
-            text,
-            timestamp: false,
-        });
-    }
 
     function showWelcomeIfEmpty() {
         if (!terminalOutput) {
@@ -247,11 +245,9 @@ function createFirmwareUpdateDialog({
         ensureConnected();
         await serialSession.writeText("firmware", "^#^$^%");
         appendOutput("> ^#^$^%\r\n");
-        publishTerminalLog("> [Firmware] ^#^$^%\n");
         await new Promise(resolve => setTimeout(resolve, 50));
         await serialSession.writeATCommand("firmware", "at+ab flashloaderstart");
         appendOutput("> at+ab flashloaderstart\r\n");
-        publishTerminalLog("> [Firmware] at+ab flashloaderstart\n");
         setStatus("Flashloader start command sent.");
     }
 
@@ -345,18 +341,56 @@ function createFirmwareUpdateDialog({
         if (!isPageActive() && !isLoading) {
             return;
         }
-        appendOutput(text);
+        appendOutput(text, "rx");
     }
 
-    function appendOutput(text) {
+    function appendOutput(text, kind = "system") {
         if (disposed) {
             return;
         }
         if (isWelcomeShown && terminalOutput) {
-            consoleView.clear();
+            consoleView.resetDisplay();
             isWelcomeShown = false;
         }
         consoleView.appendRawText(text);
+        if (terminalLog && typeof terminalLog.publish === "function") {
+            terminalLog.publish({ source: "firmware", stream: "firmware", kind, mode: "text", text, timestamp: false });
+        }
+    }
+
+    async function refreshExportSessions() {
+        if (!exportScopeSelect || !terminalLog || typeof terminalLog.listExportSessions !== "function") return;
+        const selected = exportScopeSelect.value;
+        const currentId = terminalLog.getSelectedConnectionId();
+        exportScopeSelect.replaceChildren();
+        if (currentId) {
+            const option = document.createElement("option");
+            option.value = currentId;
+            option.textContent = "Current / most recent connection";
+            exportScopeSelect.appendChild(option);
+        }
+        const sessions = await terminalLog.listExportSessions("firmware");
+        sessions.forEach(session => {
+            if (session.connectionId === currentId) return;
+            const option = document.createElement("option");
+            option.value = session.connectionId;
+            option.textContent = `History: ${new Date(session.startedAt).toLocaleString()}`;
+            exportScopeSelect.appendChild(option);
+        });
+        if (selected && Array.from(exportScopeSelect.options).some(option => option.value === selected)) {
+            exportScopeSelect.value = selected;
+        }
+    }
+
+    function getSelectedExportConnectionId() {
+        return exportScopeSelect?.value || terminalLog?.getSelectedConnectionId();
+    }
+
+    function handleConnected() {
+        if (disposed) return;
+        consoleView.resetDisplay();
+        isWelcomeShown = false;
+        refreshExportSessions();
     }
 
     function getFirmwarePickerContext() {
@@ -528,6 +562,7 @@ function createFirmwareUpdateDialog({
     return {
         open,
         handleShown,
+        handleConnected,
         handleSerialText,
         dispose,
     };

@@ -73,6 +73,7 @@ function createNetViewPage({
         if (!terminalLog || typeof terminalLog.publish !== "function") return;
         terminalLog.publish({
             source: "netview",
+            stream: "netview",
             kind: "tx",
             mode: "text",
             text,

@@ -28,6 +28,7 @@ function createTerminalPage({
     const terminalNotice = findById("terminalNotice");
     const copyTerminalOutputBtn = findById("copyTerminalOutputBtn");
     const exportTerminalLogBtn = findById("exportTerminalLogBtn");
+    const terminalExportScope = findById("terminalExportScope");
     const clearTerminalOutputBtn = findById("clearTerminalOutputBtn");
     const hexSendToggle = findById("hexSendToggle");
     const rxIdleInput = findById("rxIdleInput");
@@ -65,11 +66,14 @@ function createTerminalPage({
         flushIntervalMs: 10,
         trimTargetRatio: TERMINAL_TRIM_TARGET_RATIO,
         getExportFileName: () => `uart-log-${appModules.formatFilenameTimestamp(new Date())}.txt`,
-        getExportText: () => logService.exportText(),
+        getExportText: () => logService.exportText({
+            stream: "terminal",
+            connectionId: getSelectedExportConnectionId(),
+        }),
         onClear: async () => {
             clearUartRxBuffer();
             uartAtLineStart = true;
-            await logService.clear();
+            await logService.clear({ stream: "terminal" });
         },
         clearNotice: "Cleared terminal and log",
         debugLog,
@@ -153,7 +157,9 @@ function createTerminalPage({
     logService.setTimestampEnabled(isUartTimeEnabled());
     unsubscribeTerminalLog = logService.subscribe("terminal-page", renderLogEntry, {
         replay: Boolean(terminalOutput && !terminalOutput.textContent),
+        stream: "terminal",
     });
+    refreshExportSessions();
     updateCommandPlaceholder();
 
     const quickSendPanel = createTerminalQuickSendPanel({
@@ -198,6 +204,7 @@ function createTerminalPage({
     function writeSystem(text) {
         logService.publish({
             source: "terminal",
+            stream: "terminal",
             kind: "system",
             mode: "text",
             text,
@@ -208,6 +215,7 @@ function createTerminalPage({
     function writeError(text) {
         logService.publish({
             source: "terminal",
+            stream: "terminal",
             kind: "error",
             mode: "text",
             text,
@@ -219,6 +227,7 @@ function createTerminalPage({
         const line = `${text}\n`;
         logService.publish({
             source: "terminal",
+            stream: "terminal",
             kind: "tx",
             mode: hex ? "hex" : "text",
             text: line,
@@ -256,6 +265,34 @@ function createTerminalPage({
         });
     }
 
+    async function refreshExportSessions() {
+        if (!terminalExportScope || !logService || typeof logService.listExportSessions !== "function") return;
+        const selected = terminalExportScope.value;
+        const currentId = logService.getSelectedConnectionId();
+        terminalExportScope.replaceChildren();
+        if (currentId) {
+            const option = document.createElement("option");
+            option.value = currentId;
+            option.textContent = "Current / most recent connection";
+            terminalExportScope.appendChild(option);
+        }
+        const sessions = await logService.listExportSessions("terminal");
+        sessions.forEach(session => {
+            if (session.connectionId === currentId) return;
+            const option = document.createElement("option");
+            option.value = session.connectionId;
+            option.textContent = `History: ${formatExportSessionTime(session.startedAt)}`;
+            terminalExportScope.appendChild(option);
+        });
+        if (selected && Array.from(terminalExportScope.options).some(option => option.value === selected)) {
+            terminalExportScope.value = selected;
+        }
+    }
+
+    function getSelectedExportConnectionId() {
+        return terminalExportScope?.value || logService.getSelectedConnectionId();
+    }
+
     async function clear() {
         await consoleView.clear();
     }
@@ -264,6 +301,7 @@ function createTerminalPage({
         if (!isUartTimeEnabled()) {
             logService.publish({
                 source: "uart",
+                stream: "terminal",
                 kind: "rx",
                 mode: "text",
                 text: data,
@@ -281,6 +319,7 @@ function createTerminalPage({
             if (!rxText) return;
             logService.publish({
                 source: "uart",
+                stream: "terminal",
                 kind: "rx",
                 mode: "text",
                 text: rxText,
@@ -366,6 +405,7 @@ function createTerminalPage({
         const line = `${output}\n`;
         logService.publish({
             source: "uart",
+            stream: "terminal",
             kind: "rx",
             mode: "hex",
             text: line,
@@ -606,6 +646,8 @@ function createTerminalPage({
         if (disposed) {
             return;
         }
+        consoleView.resetDisplay();
+        refreshExportSessions();
         handleSessionChanged();
         if (quickSendPanel) {
             quickSendPanel.handleConnected();
@@ -701,6 +743,10 @@ function createTerminalPage({
         stopIntervalSend,
         dispose,
     });
+}
+
+function formatExportSessionTime(timestamp) {
+    return new Date(timestamp).toLocaleString();
 }
 
 function createTerminalQuickSendPanel(options) {

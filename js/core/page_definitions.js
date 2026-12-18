@@ -140,8 +140,9 @@
                     showPage: () => switchView("view-firmware"),
                     isPageActive: () => isPageActive("view-firmware"),
                 }),
-                fallback: () => createNoopPage(["open", "handleShown", "handleSerialText"]),
+                fallback: () => createNoopPage(["open", "handleShown", "handleConnected", "handleSerialText"]),
                 onShow: page => page.handleShown(),
+                onConnected: page => page.handleConnected(),
                 subscriptions: [
                     { type: "text", owner: "firmware", handler: page => text => page.handleSerialText(text) },
                 ],

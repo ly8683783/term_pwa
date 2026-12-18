@@ -400,6 +400,11 @@ function disposeApp() {
         return;
     }
     appDisposed = true;
+    try {
+        terminalLog.endConnection();
+    } catch (error) {
+        debugLog("terminal log session close failed", error);
+    }
     manualDeviceSelector?.dispose();
     disposeAllPages();
     disposeAllServices();
@@ -708,6 +713,7 @@ function notifyConnected() {
     }
     connectionLifecycleState = "connected";
     debugLog("serial lifecycle connected");
+    terminalLog.beginConnection();
     dispatchPageLifecycle("onConnected");
 }
 
@@ -718,6 +724,7 @@ function notifyDisconnected(context) {
     connectionLifecycleState = "disconnected";
     debugLog("serial lifecycle disconnected", context);
     dispatchPageLifecycle("onDisconnected", context);
+    terminalLog.endConnection();
 }
 
 function updateSessionUI() {
